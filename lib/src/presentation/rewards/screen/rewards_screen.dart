@@ -4,6 +4,7 @@ import 'package:bon/src/data/models/bill_model.dart';
 import 'package:bon/src/presentation/rewards/widgets/bill_card.dart';
 import 'package:flutter/material.dart';
 import 'package:go_router/go_router.dart';
+import 'package:shimmer_animation/shimmer_animation.dart';
 
 class RewardsScreen extends StatefulWidget {
   const RewardsScreen({super.key});
@@ -43,7 +44,21 @@ class _RewardsScreenState extends State<RewardsScreen> {
             const SizedBox(height: 20),
 
             // Choose Brand Button
-            _buildChooseBrandButton(),
+            Shimmer(
+              // This is the ONLY required parameter
+              duration: const Duration(seconds: 1),
+              // This is NOT the default value. Default value: Duration(seconds: 0)
+              interval: const Duration(milliseconds: 100),
+              // This is the default value
+              color: Colors.white,
+              // This is the default value
+              colorOpacity: 0.3,
+              // This is the default value
+              enabled: true,
+              // This is the default value
+              direction: const ShimmerDirection.fromLTRB(),
+              child: _buildChooseBrandButton(),
+            ),
 
             const SizedBox(height: 32),
 

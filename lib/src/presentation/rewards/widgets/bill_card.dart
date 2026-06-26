@@ -1,7 +1,10 @@
+import 'dart:async';
+
 import 'package:bon/core/constants/app_colors.dart';
 import 'package:bon/core/constants/app_strings.dart';
 import 'package:bon/src/data/models/bill_model.dart';
 import 'package:flutter/material.dart';
+import 'package:shimmer_animation/shimmer_animation.dart';
 
 class StackedBillCards extends StatefulWidget {
   final List<BillModel>? bills;
@@ -17,12 +20,26 @@ class _StackedBillCardsState extends State<StackedBillCards>
   List<int> _cardOrder = [];
   bool _isAnimating = false;
   late AnimationController _swapController;
+  // ====== NEW: Added rotation controller for new animation ======
+  late AnimationController _rotateController;
+  late Animation<double> _rotationAnimation;
+  late Animation<Offset> _slideAnimation;
+  int? _animatingCardIndex; // Track which card is animating
+  // ==============================================================
+  Color _color = Colors.green;
+  late Timer _timer;
 
   @override
   void initState() {
     super.initState();
     _cardOrder = List.generate(widget.bills?.length ?? 0, (index) => index);
     _setupAnimations();
+
+    _timer = Timer.periodic(const Duration(seconds: 1), (timer) {
+      setState(() {
+        _color = _color == Colors.green ? Colors.transparent : Colors.green;
+      });
+    });
   }
 
   void _setupAnimations() {
@@ -31,7 +48,74 @@ class _StackedBillCardsState extends State<StackedBillCards>
       vsync: this,
     );
 
-    // this one prevents accidental taps during animation
+    // ====== NEW: Setup rotation and slide animations ======
+    _rotateController = AnimationController(
+      duration: const Duration(milliseconds: 800),
+      vsync: this,
+    );
+
+    // Rotation animation - rotates around 30 degrees
+    _rotationAnimation =
+        Tween<double>(
+          begin: 0.0,
+          end: 0.52, // ~30 degrees in radians
+        ).animate(
+          CurvedAnimation(
+            parent: _rotateController,
+            curve: const Interval(0.0, 0.5, curve: Curves.easeOut),
+          ),
+        );
+
+    // ====== FIXED: Card goes UP during animation ======
+    _slideAnimation =
+        TweenSequence<Offset>([
+          TweenSequenceItem(
+            tween: Tween(
+              begin: Offset.zero,
+              end: const Offset(0, -1.0), // Move UP
+            ),
+            weight: 50,
+          ),
+          TweenSequenceItem(
+            tween: Tween(
+              begin: const Offset(0, -1.0),
+              end: Offset.zero, // Stay mostly up
+            ),
+            weight: 50,
+          ),
+        ]).animate(
+          CurvedAnimation(parent: _rotateController, curve: Curves.easeInOut),
+        );
+
+    // Update card order after animation completes
+    _rotateController.addStatusListener((status) {
+      if (status == AnimationStatus.forward) {
+        setState(() => _isAnimating = true);
+      } else if (status == AnimationStatus.completed) {
+        setState(() {
+          _animatingCardIndex = null;
+          _isAnimating = false;
+        });
+        _rotateController.reset();
+      }
+    });
+    _rotateController.addListener(() {
+      // When slide animation reaches 50% (peak), move card to back
+      if (_rotateController.value >= 0.5 &&
+          _animatingCardIndex != null &&
+          _cardOrder.contains(_animatingCardIndex!)) {
+        setState(() {
+          final index = _cardOrder.indexOf(_animatingCardIndex!);
+          if (index != -1) {
+            final card = _cardOrder.removeAt(index);
+            _cardOrder.add(card); // Move to back
+          }
+        });
+      }
+    });
+    // ======================================================
+
+    // Keep existing listener for backward compatibility
     _swapController.addStatusListener((status) {
       if (status == AnimationStatus.forward) {
         setState(() => _isAnimating = true);
@@ -44,27 +128,24 @@ class _StackedBillCardsState extends State<StackedBillCards>
   @override
   void dispose() {
     _swapController.dispose();
+    _rotateController.dispose();
+    _timer.cancel();
     super.dispose();
   }
 
   void _swapToCard(int tappedIndex) {
     if (_isAnimating) return;
-    // Find the index of the card currently at the front.
-    final currentFrontCardIndex = _cardOrder[0];
 
-    // Don't do anything if the front card is tapped.
-    if (tappedIndex == currentFrontCardIndex) return;
+    // Don't do anything if the front card is tapped
+    // if (tappedIndex == _cardOrder[0]) return;
 
-    // Find the position of the tapped card in the order list.
-    final positionOfTappedCard = _cardOrder.indexOf(tappedIndex);
-
+    // ====== NEW: Start rotation animation for bringing card to front ======
     setState(() {
-      // Swap the tapped card with the front card.
-      _cardOrder[0] = tappedIndex;
-      _cardOrder[positionOfTappedCard] = currentFrontCardIndex;
+      _animatingCardIndex = tappedIndex;
     });
 
-    _swapController.forward(from: 0);
+    _rotateController.forward();
+    // ===================================================================
   }
 
   @override
@@ -72,36 +153,60 @@ class _StackedBillCardsState extends State<StackedBillCards>
     final bills = widget.bills ?? [];
     if (bills.isEmpty) return const SizedBox.shrink();
 
-    // Create a list of the card indices [0, 1, 2]
-    final List<int> indices = List.generate(bills.length, (i) => i);
-
-    // sorting needed to ensure correct stacking order
-    indices.sort((a, b) {
-      final orderA = _getStackOrder(a);
-      final orderB = _getStackOrder(b);
-      return orderA.compareTo(orderB);
-    });
-
     return Column(
       children: [
         SizedBox(
           height: 500,
           child: Stack(
-            children: indices.map((index) {
-              final bill = bills[index];
-              return AnimatedBuilder(
-                key: ValueKey(index),
-                animation: _swapController,
-                builder: (context, child) {
-                  return _buildStackedCard(
-                    bill: bill,
-                    index: index,
-                    isActive: index == _cardOrder[0],
-                    onTap: () => _swapToCard(index),
-                  );
-                },
-              );
-            }).toList(),
+            alignment: Alignment.center,
+            children: [
+              // ====== FIXED: Render non-animating cards first (in reverse order) ======
+              ..._cardOrder.reversed
+                  .where((index) => index != _animatingCardIndex)
+                  .map((index) {
+                    final bill = bills[index];
+                    final stackPosition = _cardOrder.indexOf(index);
+
+                    return AnimatedBuilder(
+                      key: ValueKey(index),
+                      animation: Listenable.merge([
+                        _rotateController,
+                        _swapController,
+                      ]),
+                      builder: (context, child) {
+                        return _buildStackedCard(
+                          bill: bill,
+                          index: index,
+                          stackPosition: stackPosition,
+                          isActive: index == _cardOrder[0],
+                          isAnimating: false,
+                          onTap: () => _swapToCard(index),
+                        );
+                      },
+                    );
+                  }),
+              // ====== FIXED: Render animating card last (on top) ======
+              if (_animatingCardIndex != null)
+                AnimatedBuilder(
+                  key: ValueKey(_animatingCardIndex),
+                  animation: _rotateController,
+                  builder: (context, child) {
+                    final bill = bills[_animatingCardIndex!];
+                    final stackPosition = _cardOrder.indexOf(
+                      _animatingCardIndex!,
+                    );
+
+                    return _buildStackedCard(
+                      bill: bill,
+                      index: _animatingCardIndex!,
+                      stackPosition: stackPosition,
+                      isActive: _animatingCardIndex == _cardOrder[0],
+                      isAnimating: true,
+                      onTap: () {},
+                    );
+                  },
+                ),
+            ],
           ),
         ),
         const SizedBox(height: 20),
@@ -109,67 +214,99 @@ class _StackedBillCardsState extends State<StackedBillCards>
     );
   }
 
+  // ====== COMPLETELY RESTRUCTURED: New build method with animation transforms ======
   Widget _buildStackedCard({
     required BillModel? bill,
     required int index,
+    required int stackPosition,
     required bool isActive,
+    required bool isAnimating,
     required VoidCallback onTap,
   }) {
-    final stackOrder = _getStackOrder(index);
-    final offset = _getCardOffset(stackOrder);
-    final scale = _getCardScale(stackOrder);
-    final opacity = _getCardOpacity(stackOrder);
+    Widget card = GestureDetector(
+      onTap: onTap,
+      child: _buildCreditCard(bill, isActive),
+    );
+
+    // Apply special animation if this card is animating
+    if (isAnimating) {
+      return AnimatedBuilder(
+        animation: _rotateController,
+        builder: (context, child) {
+          return Transform.translate(
+            offset: Offset(
+              0,
+              -70 + (_slideAnimation.value.dy * 150), // Move UP (negative dy)
+            ),
+            child: Transform.rotate(
+              alignment: Alignment.center,
+              origin: const Offset(-1, -1),
+              angle: 270,
+              child: Container(
+                margin: const EdgeInsets.symmetric(horizontal: 20),
+                child: card,
+              ),
+            ),
+          );
+        },
+      );
+    }
+
+    // Normal stack positioning for non-animating cards
+    final offset = _getCardOffset(stackPosition);
+    final scale = _getCardScale(stackPosition);
 
     return AnimatedPositioned(
       duration: const Duration(milliseconds: 400),
       curve: Curves.easeOutCubic,
-      top: offset.dy,
-      left: offset.dx,
-      right: offset.dx,
-      child: AnimatedContainer(
+      top: 150 + offset.dy, // Center vertically with offset
+      left: 20 + offset.dx,
+      right: 20 - offset.dx,
+      child: AnimatedScale(
         duration: const Duration(milliseconds: 400),
-        curve: Curves.easeOutCubic,
-        transform: Matrix4.identity()..scale(scale),
+        scale: scale,
         child: AnimatedOpacity(
           duration: const Duration(milliseconds: 400),
-          opacity: opacity,
-          child: GestureDetector(
-            onTap: onTap,
-            child: _buildCreditCard(bill, isActive),
-          ),
+          opacity: _getCardOpacity(stackPosition),
+          child: card,
         ),
       ),
     );
   }
+  // ===============================================================================
 
-  int _getStackOrder(int cardIndex) {
-    return _cardOrder.indexOf(cardIndex);
-  }
+  // ====== REMOVED: Old _getStackOrder method - no longer needed ======
 
-  Offset _getCardOffset(int stackOrder) {
-    return switch (stackOrder) {
-      0 => const Offset(0, 0), // Front card
-      1 => const Offset(30, 200), // Middle card
-      _ => const Offset(10, 250), // Back card
+  // ====== UPDATED: Simplified offset for cleaner stacking ======
+  Offset _getCardOffset(int stackPosition) {
+    return switch (stackPosition) {
+      0 => const Offset(0, 0), // Front card - centered
+      1 => const Offset(0, 15), // Second card - slightly down (reduced from 10)
+      2 => const Offset(0, 30), // Third card - more down (reduced from 20)
+      _ => const Offset(0, 40), // Rest - furthest down
     };
   }
 
-  double _getCardScale(int stackOrder) {
-    return switch (stackOrder) {
+  // ====== UPDATED: More subtle scale differences ======
+  double _getCardScale(int stackPosition) {
+    return switch (stackPosition) {
       0 => 1.0, // Front card - full size
-      1 => 0.97, // Middle card - slightly smaller
-      _ => 0.97, // Back card - smallest
+      1 => 0.95, // Second card - slightly smaller (changed from 1.0)
+      2 => 0.90, // Third card - smaller (changed from 1.0)
+      _ => 0.85, // Rest - smallest
     };
   }
 
-  double _getCardOpacity(int stackOrder) {
-    return switch (stackOrder) {
+  double _getCardOpacity(int stackPosition) {
+    return switch (stackPosition) {
       0 => 1.0, // Front card - fully visible
-      1 => 1, // Middle card - slightly faded
-      _ => 1, // Back card - most faded
+      1 => 0.95, // Middle card - slightly faded (changed from 1.0)
+      2 => 0.9, // Back card - more faded (changed from 1.0)
+      _ => 0.85, // Rest
     };
   }
 
+  // ====== NO CHANGES: Credit card building remains the same ======
   Widget _buildCreditCard(BillModel? bill, bool isActive) {
     return Container(
       height: 180,
@@ -217,18 +354,32 @@ class _StackedBillCardsState extends State<StackedBillCards>
           Positioned(
             top: 20,
             left: 20,
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-              decoration: BoxDecoration(
-                color: bill?.status?.color ?? AppColors.grey,
-                borderRadius: BorderRadius.circular(12),
-              ),
-              child: Text(
-                bill?.status?.displayText ?? '',
-                style: const TextStyle(
-                  color: AppColors.white,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w600,
+            child: ClipRRect(
+              borderRadius: BorderRadius.circular(12),
+              child: Shimmer(
+                duration: const Duration(seconds: 2),
+                interval: const Duration(milliseconds: 500),
+                color: Colors.white,
+                colorOpacity: 0.3,
+                enabled: isActive,
+                direction: const ShimmerDirection.fromLTRB(),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 30,
+                    vertical: 10,
+                  ),
+                  decoration: BoxDecoration(
+                    color: bill?.status?.color ?? AppColors.grey,
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                  child: Text(
+                    bill?.status?.displayText ?? '',
+                    style: const TextStyle(
+                      color: AppColors.white,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                 ),
               ),
             ),
@@ -295,13 +446,27 @@ class _StackedBillCardsState extends State<StackedBillCards>
                     ),
                   ),
                   const SizedBox(height: 4),
-                  Text(
-                    bill?.expiryDate ?? 'MM/YY',
-                    style: const TextStyle(
-                      color: AppColors.white,
-                      fontSize: 14,
-                      fontWeight: FontWeight.w600,
-                    ),
+                  Row(
+                    children: [
+                      // blinking dot for expiry date
+                      Container(
+                        width: 10,
+                        height: 10,
+                        decoration: BoxDecoration(
+                          color: _color,
+                          shape: BoxShape.circle,
+                        ),
+                      ),
+                      const SizedBox(width: 4),
+                      Text(
+                        bill?.expiryDate ?? 'MM/YY',
+                        style: const TextStyle(
+                          color: AppColors.white,
+                          fontSize: 14,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                    ],
                   ),
                 ],
               ),
